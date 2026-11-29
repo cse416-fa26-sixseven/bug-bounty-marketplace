@@ -78,13 +78,18 @@ export interface PipelineRepository {
   /** Status of the contract's latest analysis job, or null if it has none. */
   getAnalysisStatus(contractId: string): Promise<AnalysisStatus | null>;
   /** Moves a Flagged finding to Submitted and queues its PoC for the sandbox,
-   * atomically, if `poc.auditorId` still holds the contract's claim at `now`.
-   * Otherwise writes nothing and returns "no_claim" (claim missing, expired
-   * or someone else's) or "not_flagged" (finding no longer Flagged). */
+   * atomically, if `poc.auditorId` still holds the contract's claim at `now`
+   * and the claim's stake lock is in place: held ("locked"), or never taken
+   * (no chain, or claim locks off). A claim whose lock is pending, being
+   * released or released takes no submission, since the finding's
+   * verification and payout need the stake the lock holds. Otherwise writes
+   * nothing and returns "no_claim" (claim missing, expired, someone else's,
+   * or without its lock) or "not_flagged" (finding no longer Flagged). */
   submitPoc(record: NewPocRecord): Promise<"ok" | "not_flagged" | "no_claim">;
   /** Inserts an auditor-reported finding (already Submitted), its PoC and the
    * sandbox job, atomically, if `poc.auditorId` still holds the finding's
-   * contract claim at `now`. Otherwise writes nothing and returns "no_claim". */
+   * contract claim at `now` with its stake lock in place (as for submitPoc).
+   * Otherwise writes nothing and returns "no_claim". */
   submitAuditorFinding(record: NewAuditorFindingRecord): Promise<"ok" | "no_claim">;
   /** Stores a sandbox verdict on a submitted PoC. Throws if the PoC is unknown. */
   recordVerdict(pocId: string, sandboxStatus: SandboxStatus): Promise<void>;

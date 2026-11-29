@@ -38,6 +38,15 @@ const FINDING_COLUMNS = `id, contract_id, severity, slither_detector, slither_co
   is_false_positive, challenge_window_expires_at, created_at, source, title, reported_by_auditor_id,
   developer_note, developer_note_updated_at`;
 
+/** SQL condition on a contracts row (`prefix` is its alias with the dot): the
+ * claim can take a submission as far as its stake lock goes. The lock is held
+ * ('locked'), or was never taken (NULL: no chain, or claim locks off). While
+ * it is pending ('locking'), being released ('unlocking') or released, a new
+ * finding would have no stake behind its verification and payout. */
+function claimLockInPlace(prefix = ""): string {
+  return `(${prefix}claim_lock_status IS NULL OR ${prefix}claim_lock_status = 'locked')`;
+}
+
 /** Raw output is fetched separately (GET /api/findings/:id/raw), so list
  * queries leave the JSONB column out. */
 function toRecord(row: FindingRow): FindingRecord {
@@ -174,7 +183,8 @@ export class PgPipelineRepository implements PipelineRepository {
             AND EXISTS (
               SELECT 1 FROM contracts c
                WHERE c.id = findings.contract_id AND c.status = 'Claimed'
-                 AND c.claimed_by_auditor_id = $3 AND c.claim_expires_at > $4)`,
+                 AND c.claimed_by_auditor_id = $3 AND c.claim_expires_at > $4
+                 AND ${claimLockInPlace("c.")})`,
         [findingId, JSON.stringify([{ status: "Submitted", changedAt: now }]), poc.auditorId, now],
       );
       if (updated.rowCount !== 1) {
@@ -212,6 +222,7 @@ export class PgPipelineRepository implements PipelineRepository {
         `SELECT 1 FROM contracts
           WHERE id = $1 AND status = 'Claimed'
             AND claimed_by_auditor_id = $2 AND claim_expires_at > $3
+            AND ${claimLockInPlace()}
           FOR SHARE`,
         [f.contractId, poc.auditorId, now],
       );
