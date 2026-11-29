@@ -144,8 +144,9 @@ export default function GuidePage() {
             </p>
             <p>
               The sample workspace contains an open contract, an active review, and a disputed
-              finding. Real wallet authentication, private source storage, Slither, Gemini, Foundry
-              execution, and on-chain settlement require backend integration.
+              finding. Real wallet sign-in, private source storage, Slither, the LLM explanations,
+              Foundry execution and on-chain settlement run on the local full stack and the hosted
+              site, not in this demo.
             </p>
           </>
         )}
