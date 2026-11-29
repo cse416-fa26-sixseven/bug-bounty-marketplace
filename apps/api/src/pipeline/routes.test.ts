@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { Address, Hash } from "viem";
 import {
   AnalysisStatusSchema,
@@ -78,6 +78,20 @@ function setup(options: SetupOptions = {}) {
   }
   return { app, store, storage, advance, seedContract, seedFinding, claim, submitPoc, reportFinding };
 }
+
+// Without a chain, every PoC or finding upload warns that the stake check was
+// skipped (most tests here run that way). The warning is expected, so it is
+// kept out of the test output; any other warning fails the test.
+const STAKE_CHECK_SKIPPED = /^POST \/api\/auditor\/(poc|findings): stake check skipped for \S+, no chain configured$/;
+let consoleWarn: MockInstance<typeof console.warn>;
+beforeEach(() => {
+  consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+afterEach(() => {
+  const unexpected = consoleWarn.mock.calls.filter(([message]) => !STAKE_CHECK_SKIPPED.test(String(message)));
+  consoleWarn.mockRestore();
+  expect(unexpected).toEqual([]);
+});
 
 describe("GET /api/contracts", () => {
   it("lists only the given developer's contracts", async () => {
