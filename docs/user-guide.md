@@ -136,8 +136,10 @@ paths from the command line and prints `LIFECYCLE OK`. `pnpm stack:down` stops e
 
 ### C. Hosted site on Sepolia
 
-The production site is <https://prod.bug-bounty.cse416-group.pranavjothivel.com>. Staging, which
-runs the same build pipeline, is <https://staging.bug-bounty.cse416-group.pranavjothivel.com>.
+The production site is <https://prod.bug-bounty.cse416-group.pranavjothivel.com>. It is the only
+hosted environment connected to the chain: staging
+(<https://staging.bug-bounty.cse416-group.pranavjothivel.com>) runs the same build without the
+chain, so it has no wallet sign-in or on-chain steps. Everything below is about production.
 The contracts are on the Sepolia testnet (chain id `11155111`); their addresses are in the
 [Sepolia runbook](contracts/sepolia.md#current-deployment). Nothing uses real funds.
 
@@ -290,7 +292,8 @@ challenge window above it._
 1. Choose **Arbiter** to open the disputes page (`/arbiter`).
 2. Each open dispute shows the developer's challenge next to the auditor's evidence: the finding,
    the PoC file and the sandbox result and log.
-3. Click **Rule for auditor** or **Rule against auditor** and confirm. Ruling for the auditor
+3. Click **Rule for auditor** or **Rule against auditor**; on a real chain, confirm the
+   transaction in your wallet. Ruling for the auditor
    marks the finding Paid. Ruling against the auditor marks it Rejected and slashes their stake:
    half of it on a real chain, a fixed simulated amount in demo mode.
 

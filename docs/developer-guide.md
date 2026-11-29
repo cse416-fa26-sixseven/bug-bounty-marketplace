@@ -312,7 +312,8 @@ whole team to review.
   `workers/analysis/src/analysis/generated/models.py`, the ABIs in `packages/shared/src/abi/`).
   CI fails if the schema or the models drift.
 - Status changes only go through `apps/api/src/status/transitions.ts`.
-- Never commit secrets, domains or subscription ids. Local secrets go in git-ignored `.env` files,
+- Never commit secrets or subscription ids, and never hardcode a domain in infra or workflows.
+  Local secrets go in git-ignored `.env` files,
   and cloud secrets go in Key Vault.
 - Keep `ci.yml` free of anything Azure. Anything that needs cloud credentials gets its own
   workflow.
