@@ -176,6 +176,16 @@ export class PgPipelineRepository implements PipelineRepository {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      // Share-lock the contract row until commit, before the claim is checked.
+      // An unlock of this claim (PgChainActionStore.takeClaimUnlock locks the
+      // row FOR UPDATE) then either finished first, and the check below sees
+      // its lock state, or waits for this commit and sees the Submitted finding.
+      await client.query(
+        `SELECT 1 FROM contracts
+          WHERE id = (SELECT contract_id FROM findings WHERE id = $1)
+          FOR SHARE`,
+        [findingId],
+      );
       const updated = await client.query(
         `UPDATE findings
             SET status = 'Submitted', status_history = status_history || $2::jsonb
@@ -216,8 +226,9 @@ export class PgPipelineRepository implements PipelineRepository {
     try {
       await client.query("BEGIN");
       // The claim check holds a share lock on the contract row until commit,
-      // so the claim cannot be released or replaced between the check and
-      // the inserts.
+      // so the claim cannot be released or replaced, nor its stake lock taken
+      // for release (PgChainActionStore.takeClaimUnlock), between the check
+      // and the inserts.
       const claimed = await client.query(
         `SELECT 1 FROM contracts
           WHERE id = $1 AND status = 'Claimed'

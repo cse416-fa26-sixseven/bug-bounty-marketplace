@@ -536,3 +536,97 @@ for (const [name, make, skip] of [
     });
   });
 }
+
+// Two connections on one contract row. The in-memory repositories cannot
+// interleave like this, so these run against Postgres only. Each holds one
+// side's transaction open by hand, starts the other side through the
+// repository, and commits only after the other side has had time to block.
+describe.skipIf(!pool)("Postgres claim unlocks and submissions in flight on one contract", () => {
+  const h = pool ? pgHarness() : (undefined as unknown as Harness);
+  const db = pool as Pool;
+  const EXPIRES = new Date(Date.parse(AT) + 60_000);
+  const AFTER = new Date(EXPIRES.getTime() + 1);
+  /** Long enough for a query just sent on another connection to reach its row lock. */
+  const blocked = () => new Promise((resolve) => setTimeout(resolve, 300));
+
+  /** Runs `during` with a transaction held open by `statements`, then commits. */
+  async function whileHolding<T>(
+    statements: Array<[string, unknown[]]>,
+    during: () => Promise<T>,
+  ): Promise<T> {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      for (const [text, values] of statements) await client.query(text, values);
+      const pending = during();
+      // Not awaited yet: it must be waiting on the row lock held above.
+      pending.catch(() => undefined);
+      await blocked();
+      await client.query("COMMIT");
+      return await pending;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  it("an expiry unlock waits for a submission in flight, then keeps the lock for its finding", async () => {
+    const { contractId, auditor, findingId } = await claimedWithLock(h, "locked", EXPIRES);
+    const { poc } = pocFor(findingId, auditor);
+
+    // The statements submitPoc runs, left uncommitted while the sweep arrives.
+    const taken = await whileHolding(
+      [
+        ["SELECT 1 FROM contracts WHERE id = $1 FOR SHARE", [contractId]],
+        ["UPDATE findings SET status = 'Submitted' WHERE id = $1 AND status = 'Flagged'", [findingId]],
+        [
+          `INSERT INTO poc_submissions (id, finding_id, auditor_id, test_file_reference, submitted_at, sandbox_status)
+           VALUES ($1, $2, $3, $4, $5, 'Pending')`,
+          [poc.id, findingId, auditor, poc.testFileReference, AT],
+        ],
+      ],
+      () => h.store.takeClaimUnlock(contractId, { auditorId: auditor, expiredBy: AFTER }),
+    );
+
+    expect(taken).toBeNull();
+    expect((await h.finding(findingId)).status).toBe("Submitted");
+    await expect(h.store.findUnlockingClaims(contractId)).resolves.toEqual([]);
+    await expect(h.store.listExpiredLockedClaims(AFTER, contractId)).resolves.toEqual([]);
+  });
+
+  it("a PoC waits for an unlock in flight, then is refused", async () => {
+    const { contractId, auditor, findingId } = await claimedWithLock(h, "locked", EXPIRES);
+
+    // The statements takeClaimUnlock runs, left uncommitted while the PoC arrives.
+    const outcome = await whileHolding(
+      [
+        ["SELECT 1 FROM contracts WHERE id = $1 FOR UPDATE", [contractId]],
+        ["UPDATE contracts SET claim_lock_status = 'unlocking' WHERE id = $1", [contractId]],
+      ],
+      () => h.pipeline.submitPoc({ ...pocFor(findingId, auditor), findingId, now: AT }),
+    );
+
+    expect(outcome).toBe("no_claim");
+    expect((await h.finding(findingId)).status).toBe("Flagged");
+    expect(await h.pipeline.findLatestPoc(findingId)).toBeNull();
+  });
+
+  it("a reported finding waits for an unlock in flight, then is refused", async () => {
+    const { contractId, auditor } = await claimedWithLock(h, "locked", EXPIRES);
+    const reported = makeAuditorFinding(contractId, auditor);
+
+    const outcome = await whileHolding(
+      [
+        ["SELECT 1 FROM contracts WHERE id = $1 FOR UPDATE", [contractId]],
+        ["UPDATE contracts SET claim_lock_status = 'unlocking' WHERE id = $1", [contractId]],
+      ],
+      () =>
+        h.pipeline.submitAuditorFinding({ ...pocFor(reported.id, auditor), finding: reported, now: AT }),
+    );
+
+    expect(outcome).toBe("no_claim");
+    expect(await h.pipeline.findFinding(reported.id, new Date(AT))).toBeNull();
+  });
+});
