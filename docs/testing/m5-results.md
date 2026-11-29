@@ -147,10 +147,26 @@ Regression tests now exist for earlier fixes that had none: re-running wei migra
   tears down another's stack. Use `-p <name>` for parallel stacks.
 - **After a failed PoC the stake stays locked until the claim lapses** (10 minutes), so the
   auditor can retry on the same claim; it is then released by the keeper's expiry sweep (M5-3 fix).
-- **Follow-ups from the M5-3 review:** a PoC submitted within milliseconds of claim expiry can
-  race the expiry sweep (`submitPoc` does not lock the contract row); and a lost dispute can
-  release the lock while the claim is still active, so if that unlock is retried later by the
-  keeper the withdraw-then-resubmit window reopens.
+- **Follow-ups from the M5-3 review, fixed in M6:** a PoC or reported finding could be accepted
+  on a claim whose stake lock was already released or being released, leaving a `Submitted`
+  finding with a withdrawable stake behind it. Two ways in: the claim lapsed and the expiry sweep
+  ran while the request was in flight (the route reads the clock before its stake check and
+  upload, so the window was that whole wait, not milliseconds); or a lost dispute's unlock failed
+  and the keeper finished it later, after the auditor had submitted again on the still-active
+  claim. `submitPoc` and `submitAuditorFinding` now take a submission only while the claim's lock
+  is held (or the claim never had one: no chain, or claim locks off) and answer `403` otherwise.
+  On Postgres the submission share-locks the contract row and the unlock takes it `FOR UPDATE`
+  before its pending-finding check, so the two cannot pass each other.
+- **A claim left without its lock is not ended early.** When a lost dispute's unlock fails and
+  the keeper finishes it later, the claim stays until its window lapses (at most 10 minutes):
+  the auditor's submissions get `403` and they cannot claim another bounty until then. The
+  indexer hook that ends a rejected claim runs once and skips a claim whose lock is not yet free.
+- **A claim can be left active with no lock state at all** if the API dies between writing the
+  lock intent and sending `lockSubmission`, or if the lock send and the claim rollback both fail
+  (`502`; the claim then stands until it expires). Such a claim reads like one made with claim
+  locks off, so it takes submissions with no lock behind them. Found by reading the code while
+  fixing the item above; not reproduced and not fixed. Telling it apart from a deployment without
+  claim locks needs its own lock state.
 - **No coverage thresholds** yet; numbers are report only.
 
 ## Reproducing
