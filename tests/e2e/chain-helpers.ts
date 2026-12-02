@@ -29,12 +29,29 @@ export async function startAsDeveloper(page: Page): Promise<void> {
   await expect(page.getByText("Local test chain")).toBeVisible();
 }
 
-/** Switches the header role and waits for that role's sign-in. */
-export async function switchRole(
-  page: Page,
-  label: "Developer" | "Auditor" | "Arbiter",
-): Promise<void> {
-  const signedIn = page.waitForResponse((r) => r.url().includes("/api/auth/login") && r.ok());
+/** The anvil account each role signs in with (apps/web/src/lib/chain/accounts.ts). */
+const ROLE_ADDRESS = {
+  Developer: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+  Auditor: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+  Arbiter: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+} as const;
+
+/**
+ * Switches the header role and waits for that role's sign-in.
+ *
+ * The wait is for a login as that role's account, not for any login: the app
+ * also signs in on every page load, and that earlier login can still be in
+ * flight when the role button is clicked. Taking it for the switch let the
+ * test navigate before the new role's session cookie was set, and the next
+ * page then loaded the previous role's profile (no stake, no claim).
+ */
+export async function switchRole(page: Page, label: keyof typeof ROLE_ADDRESS): Promise<void> {
+  const expected = ROLE_ADDRESS[label].toLowerCase();
+  const signedIn = page.waitForResponse(async (r) => {
+    if (!r.url().includes("/api/auth/login") || !r.ok()) return false;
+    const body = (await r.json().catch(() => null)) as { address?: unknown } | null;
+    return typeof body?.address === "string" && body.address.toLowerCase() === expected;
+  });
   await page.getByRole("button", { name: label, exact: true }).click();
   await signedIn;
 }
