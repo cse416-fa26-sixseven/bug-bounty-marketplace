@@ -224,25 +224,48 @@ describe("runOnce", () => {
   });
 
   it("keeps indexing when onStatusApplied throws", async () => {
+    const failure = new Error("unlock failed");
     const { options, findingStatus } = setup(10n, [verifiedLog(2n, 0)], {
       onStatusApplied: async () => {
-        throw new Error("unlock failed");
+        throw failure;
       },
     });
+    // The failure is logged, not thrown. Stubbed so the expected stack trace
+    // does not show up in the test output looking like a failed test (#149).
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    const result = await runOnce(options);
+    try {
+      const result = await runOnce(options);
 
-    expect(result.skipped).toBe(false);
-    expect(findingStatus.statuses.get(FINDING_API_ID)).toBe("Verified");
+      expect(result.skipped).toBe(false);
+      expect(result.applied).toBe(1);
+      expect(findingStatus.statuses.get(FINDING_API_ID)).toBe("Verified");
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(
+        `indexer onStatusApplied failed for FindingVerified on ${FINDING_API_ID}`,
+        failure,
+      );
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it("does not let a replayed FindingVerified undo a dispute", async () => {
     const { options, findingStatus } = setup(10n, [verifiedLog(2n, 0)]);
     findingStatus.add(FINDING_API_ID, "Disputed", AT.toISOString());
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    await runOnce(options);
+    try {
+      await runOnce(options);
 
-    expect(await findingStatus.getFindingStatus(FINDING_API_ID)).toBe("Disputed");
+      expect(await findingStatus.getFindingStatus(FINDING_API_ID)).toBe("Disputed");
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        `indexer skipped FindingVerified for ${FINDING_API_ID}: Invalid finding status transition: Disputed -> Verified`,
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("maps PayoutCredited to Paid", async () => {
@@ -411,11 +434,20 @@ describe("runOnce", () => {
     await runOnce(options);
     expect(await repository.listPending(CHAIN_ID)).toHaveLength(1);
 
-    // Head 10, max age 2: cutoff block 8, so the block-5 log is dropped.
-    const result = await runOnce({ ...options, pendingMaxAgeBlocks: 2n });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // Head 10, max age 2: cutoff block 8, so the block-5 log is dropped.
+      const result = await runOnce({ ...options, pendingMaxAgeBlocks: 2n });
 
-    expect(result.pruned).toBe(1);
-    expect(await repository.listPending(CHAIN_ID)).toEqual([]);
+      expect(result.pruned).toBe(1);
+      expect(await repository.listPending(CHAIN_ID)).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        "indexer dropped 1 pending logs for unknown findings older than 2 blocks",
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("keeps pending events when pendingMaxAgeBlocks is unset", async () => {

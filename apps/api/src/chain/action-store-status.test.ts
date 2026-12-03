@@ -1,14 +1,15 @@
+import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Pool } from "pg";
 import type { Hash } from "viem";
-import type { FindingStatus } from "@bbm/shared";
+import type { FindingStatus, PoCSubmission } from "@bbm/shared";
 import { MemoryContractRepository } from "../contracts/memory-repository.js";
 import { PgContractRepository } from "../contracts/pg-repository.js";
 import type { ContractRepository } from "../contracts/repository.js";
 import { runMigrations } from "../db/migrate.js";
 import { MemoryPipelineRepository, MemoryStore } from "../pipeline/memory-repository.js";
 import { PgPipelineRepository } from "../pipeline/pg-repository.js";
-import type { FindingRecord, PipelineRepository } from "../pipeline/repository.js";
+import type { FindingRecord, NewJob, PipelineRepository } from "../pipeline/repository.js";
 import { InvalidTransitionError } from "../status/transitions.js";
 import { makeAuditorFinding, makeContract, makeFinding } from "../testing/repository-suite.js";
 import type { ChainActionStore } from "./action-store.js";
@@ -51,6 +52,8 @@ interface Harness {
   pipeline: PipelineRepository;
   seed(record: FindingRecord): Promise<void>;
   seedPoc(findingId: string, auditorId: string): Promise<void>;
+  /** Claims the contract until `expiresAt`, with no lock state. */
+  claim(contractId: string, auditorId: string, expiresAt: Date): Promise<void>;
   /** Claims the contract until `expiresAt` and takes the claim to "locked". */
   claimLocked(contractId: string, auditorId: string, expiresAt: Date): Promise<void>;
   finding(id: string): Promise<{ status: FindingStatus; history: number; window: string | null }>;
@@ -69,6 +72,48 @@ function pocId() {
 async function lock(store: ChainActionStore, contractId: string, auditorId: string) {
   expect(await store.markClaimLocking(contractId, auditorId, 0n)).toBe(true);
   expect(await store.markClaimLocked(contractId, auditorId)).toBe(true);
+}
+
+/** A PoC by `auditorId` and its sandbox job, as the routes build them. */
+function pocFor(findingId: string, auditorId: string): { poc: PoCSubmission; job: NewJob } {
+  const id = pocId();
+  return {
+    poc: {
+      id,
+      findingId,
+      auditorId,
+      testFileReference: `pocs/${id}/x.t.sol`,
+      submittedAt: AT,
+      sandboxStatus: "Pending",
+      sandboxLog: null,
+    },
+    job: { id: `job_${id}`, kind: "sandbox", subjectId: id, createdAt: AT },
+  };
+}
+
+type ClaimLockState = "none" | "locking" | "locked" | "unlocking" | "released";
+
+/** A contract with one Flagged finding, claimed by a new auditor until
+ * `expiresAt`, with the claim's stake lock taken to `lockState`. */
+async function claimedWithLock(h: Harness, lockState: ClaimLockState, expiresAt: Date) {
+  const auditor = `0x${randomBytes(20).toString("hex")}`;
+  const record = makeContract();
+  await h.contracts.insertContract(record);
+  const contractId = record.contract.id;
+  const finding = makeFinding(contractId);
+  await h.seed(finding);
+  await h.claim(contractId, auditor, expiresAt);
+  if (lockState !== "none") {
+    expect(await h.store.markClaimLocking(contractId, auditor, 0n)).toBe(true);
+  }
+  if (lockState === "locked" || lockState === "unlocking" || lockState === "released") {
+    expect(await h.store.markClaimLocked(contractId, auditor)).toBe(true);
+  }
+  if (lockState === "unlocking" || lockState === "released") {
+    expect(await h.store.takeClaimUnlock(contractId, {})).toBe(auditor);
+  }
+  if (lockState === "released") await h.store.markClaimReleased(contractId, auditor);
+  return { contractId, auditor, findingId: finding.id };
 }
 
 function memoryHarness(): Harness {
@@ -93,6 +138,10 @@ function memoryHarness(): Harness {
         sandboxStatus: "Pending",
         sandboxLog: null,
       });
+    },
+    claim: async (contractId, auditorId, expiresAt) => {
+      const claimed = await contracts.claimContract(contractId, auditorId, expiresAt, new Date(AT));
+      expect(claimed.ok).toBe(true);
     },
     claimLocked: async (contractId, auditorId, expiresAt) => {
       const claimed = await contracts.claimContract(contractId, auditorId, expiresAt, new Date(AT));
@@ -143,6 +192,10 @@ function pgHarness(): Harness {
          VALUES ($1, $2, $3, $4, $5, 'Pending')`,
         [id, findingId, auditorId, `pocs/${id}/x.t.sol`, AT],
       );
+    },
+    claim: async (contractId, auditorId, expiresAt) => {
+      const claimed = await repo.claimContract(contractId, auditorId, expiresAt, new Date(AT));
+      expect(claimed.ok).toBe(true);
     },
     claimLocked: async (contractId, auditorId, expiresAt) => {
       const claimed = await repo.claimContract(contractId, auditorId, expiresAt, new Date(AT));
@@ -401,3 +454,179 @@ for (const [name, make, skip] of [
     });
   });
 }
+
+// A PoC or reported finding needs the claim's stake lock behind it: unlocked,
+// the auditor could withdraw and BountyEscrow would refuse the verification
+// (AuditorNotEligible), leaving the finding Submitted for good. So a claim
+// takes submissions only while its lock is held, or when it never had one.
+for (const [name, make, skip] of [
+  ["Memory", memoryHarness, false],
+  ["Postgres", pgHarness, !pool],
+] as const) {
+  describe.skipIf(skip)(`${name} submissions and the claim's stake lock`, () => {
+    const h = skip ? (undefined as unknown as Harness) : make();
+    // The claim itself is active throughout: only the lock state differs.
+    const EXPIRES = new Date(Date.parse(AT) + 60_000);
+    const AFTER = new Date(EXPIRES.getTime() + 1);
+
+    it.each(["none", "locked"] as const)(
+      "accepts a PoC and a reported finding when the claim's lock is %s",
+      async (lockState) => {
+        const { contractId, auditor, findingId } = await claimedWithLock(h, lockState, EXPIRES);
+
+        expect(await h.pipeline.submitPoc({ ...pocFor(findingId, auditor), findingId, now: AT })).toBe("ok");
+        expect((await h.finding(findingId)).status).toBe("Submitted");
+        const reported = makeAuditorFinding(contractId, auditor);
+        expect(
+          await h.pipeline.submitAuditorFinding({
+            ...pocFor(reported.id, auditor),
+            finding: reported,
+            now: AT,
+          }),
+        ).toBe("ok");
+        expect((await h.finding(reported.id)).status).toBe("Submitted");
+      },
+    );
+
+    it.each(["locking", "unlocking", "released"] as const)(
+      "refuses a PoC and a reported finding when the claim's lock is %s, writing nothing",
+      async (lockState) => {
+        const { contractId, auditor, findingId } = await claimedWithLock(h, lockState, EXPIRES);
+        // The claim is still the auditor's and has not expired.
+        expect((await h.contracts.findContractById(contractId, new Date(AT)))?.status).toBe("Claimed");
+
+        const submission = pocFor(findingId, auditor);
+        expect(await h.pipeline.submitPoc({ ...submission, findingId, now: AT })).toBe("no_claim");
+        expect((await h.finding(findingId)).status).toBe("Flagged");
+        expect(await h.pipeline.findLatestPoc(findingId)).toBeNull();
+
+        const reported = makeAuditorFinding(contractId, auditor);
+        expect(
+          await h.pipeline.submitAuditorFinding({
+            ...pocFor(reported.id, auditor),
+            finding: reported,
+            now: AT,
+          }),
+        ).toBe("no_claim");
+        expect(await h.pipeline.findFinding(reported.id, new Date(AT))).toBeNull();
+        expect(await h.pipeline.findLatestPoc(reported.id)).toBeNull();
+      },
+    );
+
+    it("keeps the lock of a claim that took a PoC before it expired, and refuses one after the sweep took it", async () => {
+      // Submission first: the expiry sweep then finds the pending finding.
+      const first = await claimedWithLock(h, "locked", EXPIRES);
+      expect(
+        await h.pipeline.submitPoc({ ...pocFor(first.findingId, first.auditor), findingId: first.findingId, now: AT }),
+      ).toBe("ok");
+      await expect(h.store.takeClaimUnlock(first.contractId, { expiredBy: AFTER })).resolves.toBeNull();
+
+      // Sweep first: a PoC carrying a time from before the expiry (the route
+      // reads the clock before its stake check and upload) is refused.
+      const second = await claimedWithLock(h, "locked", EXPIRES);
+      await expect(h.store.takeClaimUnlock(second.contractId, { expiredBy: AFTER })).resolves.toBe(second.auditor);
+      expect(
+        await h.pipeline.submitPoc({
+          ...pocFor(second.findingId, second.auditor),
+          findingId: second.findingId,
+          now: AT,
+        }),
+      ).toBe("no_claim");
+      expect((await h.finding(second.findingId)).status).toBe("Flagged");
+    });
+  });
+}
+
+// Two connections on one contract row. The in-memory repositories cannot
+// interleave like this, so these run against Postgres only. Each holds one
+// side's transaction open by hand, starts the other side through the
+// repository, and commits only after the other side has had time to block.
+describe.skipIf(!pool)("Postgres claim unlocks and submissions in flight on one contract", () => {
+  const h = pool ? pgHarness() : (undefined as unknown as Harness);
+  const db = pool as Pool;
+  const EXPIRES = new Date(Date.parse(AT) + 60_000);
+  const AFTER = new Date(EXPIRES.getTime() + 1);
+  /** Long enough for a query just sent on another connection to reach its row lock. */
+  const blocked = () => new Promise((resolve) => setTimeout(resolve, 300));
+
+  /** Runs `during` with a transaction held open by `statements`, then commits. */
+  async function whileHolding<T>(
+    statements: Array<[string, unknown[]]>,
+    during: () => Promise<T>,
+  ): Promise<T> {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      for (const [text, values] of statements) await client.query(text, values);
+      const pending = during();
+      // Not awaited yet: it must be waiting on the row lock held above.
+      pending.catch(() => undefined);
+      await blocked();
+      await client.query("COMMIT");
+      return await pending;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  it("an expiry unlock waits for a submission in flight, then keeps the lock for its finding", async () => {
+    const { contractId, auditor, findingId } = await claimedWithLock(h, "locked", EXPIRES);
+    const { poc } = pocFor(findingId, auditor);
+
+    // The statements submitPoc runs, left uncommitted while the sweep arrives.
+    const taken = await whileHolding(
+      [
+        ["SELECT 1 FROM contracts WHERE id = $1 FOR SHARE", [contractId]],
+        ["UPDATE findings SET status = 'Submitted' WHERE id = $1 AND status = 'Flagged'", [findingId]],
+        [
+          `INSERT INTO poc_submissions (id, finding_id, auditor_id, test_file_reference, submitted_at, sandbox_status)
+           VALUES ($1, $2, $3, $4, $5, 'Pending')`,
+          [poc.id, findingId, auditor, poc.testFileReference, AT],
+        ],
+      ],
+      () => h.store.takeClaimUnlock(contractId, { auditorId: auditor, expiredBy: AFTER }),
+    );
+
+    expect(taken).toBeNull();
+    expect((await h.finding(findingId)).status).toBe("Submitted");
+    await expect(h.store.findUnlockingClaims(contractId)).resolves.toEqual([]);
+    await expect(h.store.listExpiredLockedClaims(AFTER, contractId)).resolves.toEqual([]);
+  });
+
+  it("a PoC waits for an unlock in flight, then is refused", async () => {
+    const { contractId, auditor, findingId } = await claimedWithLock(h, "locked", EXPIRES);
+
+    // The statements takeClaimUnlock runs, left uncommitted while the PoC arrives.
+    const outcome = await whileHolding(
+      [
+        ["SELECT 1 FROM contracts WHERE id = $1 FOR UPDATE", [contractId]],
+        ["UPDATE contracts SET claim_lock_status = 'unlocking' WHERE id = $1", [contractId]],
+      ],
+      () => h.pipeline.submitPoc({ ...pocFor(findingId, auditor), findingId, now: AT }),
+    );
+
+    expect(outcome).toBe("no_claim");
+    expect((await h.finding(findingId)).status).toBe("Flagged");
+    expect(await h.pipeline.findLatestPoc(findingId)).toBeNull();
+  });
+
+  it("a reported finding waits for an unlock in flight, then is refused", async () => {
+    const { contractId, auditor } = await claimedWithLock(h, "locked", EXPIRES);
+    const reported = makeAuditorFinding(contractId, auditor);
+
+    const outcome = await whileHolding(
+      [
+        ["SELECT 1 FROM contracts WHERE id = $1 FOR UPDATE", [contractId]],
+        ["UPDATE contracts SET claim_lock_status = 'unlocking' WHERE id = $1", [contractId]],
+      ],
+      () =>
+        h.pipeline.submitAuditorFinding({ ...pocFor(reported.id, auditor), finding: reported, now: AT }),
+    );
+
+    expect(outcome).toBe("no_claim");
+    expect(await h.pipeline.findFinding(reported.id, new Date(AT))).toBeNull();
+  });
+});
