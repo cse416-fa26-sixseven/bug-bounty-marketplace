@@ -18,6 +18,14 @@ Finding statuses: `Flagged → Submitted → Verified → Disputed/Rejected → 
 An auditor-reported finding (`source: "auditor"`) starts at `Submitted` and
 then follows the same path.
 
+Start here:
+
+- [User guide](docs/user-guide.md): what the app does, the three ways to run
+  it (demo, local stack, hosted site on Sepolia), a walkthrough with
+  screenshots, and troubleshooting.
+- [Developer guide](docs/developer-guide.md): architecture, development setup,
+  codebase structure, and how to contribute.
+
 ## Repository layout
 
 ```
@@ -35,7 +43,7 @@ then follows the same path.
 │   └── terraform/        # modules, stacks (bootstrap/global/data/compute), envs, scripts
 ├── deploy/helm/          # charts: bbm (the app), bbm-platform (cert-manager issuers, TLS, ingress)
 ├── deploy/platform/      # install.sh: cert-manager + bbm-platform, once per cluster
-├── docs/                 # Package docs, ADRs, DevOps runbooks
+├── docs/                 # User and developer guides, package docs, ADRs, DevOps runbooks
 ├── uml/                  # Mermaid sources + rendered class/sequence/deployment diagrams
 ├── .github/workflows/    # ci.yml plus the Azure workflows
 ├── docker-compose.yml    # full local stack (+ docker-compose.ci.yml overrides for CI)
@@ -281,10 +289,11 @@ whole footprint up on a subscription and `infra/down.sh` tears it down.
 
 ## Contributing
 
-Work happens on milestone integration branches (currently `feat/m5-testing`)
-via small, reviewed sub-branches. See [CLAUDE.md](CLAUDE.md) for commands,
-conventions and the git workflow, and [docs/](docs/README.md) for everything
-else.
+Work happens on milestone integration branches (currently `feat/m6-final`)
+via small, reviewed sub-branches. See the
+[developer guide](docs/developer-guide.md#4-how-to-contribute-and-extend-the-system)
+for the workflow and common changes, [CLAUDE.md](CLAUDE.md) for commands and
+conventions, and [docs/](docs/README.md) for everything else.
 
 ## Frontend MVP (BountyGuard)
 

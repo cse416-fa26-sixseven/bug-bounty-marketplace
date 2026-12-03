@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { Address, Hash } from "viem";
 import {
   AnalysisStatusSchema,
@@ -78,6 +78,20 @@ function setup(options: SetupOptions = {}) {
   }
   return { app, store, storage, advance, seedContract, seedFinding, claim, submitPoc, reportFinding };
 }
+
+// Without a chain, every PoC or finding upload warns that the stake check was
+// skipped (most tests here run that way). The warning is expected, so it is
+// kept out of the test output; any other warning fails the test.
+const STAKE_CHECK_SKIPPED = /^POST \/api\/auditor\/(poc|findings): stake check skipped for \S+, no chain configured$/;
+let consoleWarn: MockInstance<typeof console.warn>;
+beforeEach(() => {
+  consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+afterEach(() => {
+  const unexpected = consoleWarn.mock.calls.filter(([message]) => !STAKE_CHECK_SKIPPED.test(String(message)));
+  consoleWarn.mockRestore();
+  expect(unexpected).toEqual([]);
+});
 
 describe("GET /api/contracts", () => {
   it("lists only the given developer's contracts", async () => {
@@ -403,8 +417,9 @@ describe("POST /api/auditor/claim with an on-chain lock", () => {
       lockSubmission: lock,
       unlockSubmission: unlock,
     };
+    const actionStore = new MemoryChainActionStore(store);
     const chainActions = createChainActions({
-      store: new MemoryChainActionStore(store),
+      store: actionStore,
       auditorStaking,
       claimLockEnabled: true,
       now: () => clock.now,
@@ -430,7 +445,22 @@ describe("POST /api/auditor/claim with an on-chain lock", () => {
     const advance = (seconds: number) => {
       clock.now = new Date(clock.now.getTime() + seconds * 1000);
     };
-    return { app, store, repository, lock, unlock, stakeOf, seedContract, claim, queue, advance };
+    const now = () => clock.now;
+    return {
+      app,
+      store,
+      repository,
+      actionStore,
+      chainActions,
+      lock,
+      unlock,
+      stakeOf,
+      seedContract,
+      claim,
+      queue,
+      advance,
+      now,
+    };
   }
 
   it("rejects a wallet with zero stake with 403, before any lock or claim", async () => {
@@ -694,6 +724,142 @@ describe("POST /api/auditor/claim with an on-chain lock", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  // A submission needs the claim's stake lock: once the lock is being released
+  // or is gone, the auditor could withdraw before the verdict, and
+  // BountyEscrow.recordVerification would then revert AuditorNotEligible on
+  // every pass, leaving the finding Submitted forever.
+  describe("submissions once the claim's stake lock is no longer held", () => {
+    type Ctx = ReturnType<typeof chainSetup>;
+
+    function seedFlagged(ctx: Ctx, contractId: string) {
+      const finding = makeFinding(contractId);
+      ctx.store.findings.set(finding.id, finding);
+      return finding;
+    }
+    const submitPoc = (ctx: Ctx, findingId: string, auditorId: string) =>
+      ctx.app.inject({
+        method: "POST",
+        url: "/api/auditor/poc",
+        ...multipartBody({ findingId, auditorId }, { name: "Exploit.t.sol", content: poc }),
+      });
+    const reportFinding = (ctx: Ctx, contractId: string, auditorId: string) =>
+      ctx.app.inject({
+        method: "POST",
+        url: "/api/auditor/findings",
+        ...multipartBody(
+          { contractId, auditorId, title: "Missed bug", severity: "High", description: "Drains the vault." },
+          { name: "Exploit.t.sol", content: poc },
+        ),
+      });
+    const NO_CLAIM = { error: "You do not hold an active claim on this contract" };
+    const STAKE = 100_000_000_000_000_000n;
+    /** Findings on the contract that still need the auditor's stake. */
+    const pendingFindings = (ctx: Ctx, contractId: string) =>
+      [...ctx.store.findings.values()].filter(
+        (f) => f.contractId === contractId && ["Submitted", "Verified", "Disputed"].includes(f.status),
+      );
+    /** The next stake read (the submission's stake gate) takes long enough
+     * for the claim to lapse and the expiry sweep to release its lock. */
+    function sweepDuringNextStakeRead(ctx: Ctx) {
+      ctx.stakeOf.mockImplementationOnce(async () => {
+        ctx.advance(2);
+        expect(await ctx.chainActions.releaseExpiredLocks(ctx.now())).toBe(1);
+        return STAKE;
+      });
+    }
+
+    it("accepts a PoC and a reported finding while the claim's lock is held", async () => {
+      const ctx = chainSetup();
+      const contract = await ctx.seedContract();
+      const finding = seedFlagged(ctx, contract.id);
+      await ctx.claim(contract.id, AUDITOR_A);
+
+      expect((await submitPoc(ctx, finding.id, AUDITOR_A)).statusCode).toBe(201);
+      expect((await reportFinding(ctx, contract.id, AUDITOR_A)).statusCode).toBe(201);
+      expect(ctx.store.findings.get(finding.id)?.status).toBe("Submitted");
+      expect(pendingFindings(ctx, contract.id)).toHaveLength(2);
+      expect(ctx.unlock).not.toHaveBeenCalled();
+    });
+
+    it("refuses a PoC whose claim lapsed and was swept while the request was in flight", async () => {
+      const ctx = chainSetup();
+      const contract = await ctx.seedContract();
+      const finding = seedFlagged(ctx, contract.id);
+      await ctx.claim(contract.id, AUDITOR_A);
+
+      // The request arrives one second before the claim expires. While it
+      // waits on the stake read, the claim lapses and the expiry sweep (the
+      // keeper, or a queue read) releases the lock.
+      ctx.advance(CLAIM_WINDOW_SECONDS - 1);
+      sweepDuringNextStakeRead(ctx);
+      const response = await submitPoc(ctx, finding.id, AUDITOR_A);
+
+      expect(ctx.unlock).toHaveBeenCalledTimes(1);
+      expect(response.statusCode).toBe(403);
+      expect(response.json()).toEqual(NO_CLAIM);
+      expect(ctx.store.findings.get(finding.id)?.status).toBe("Flagged");
+      expect(ctx.store.pocs.size).toBe(0);
+      expect(pendingFindings(ctx, contract.id)).toEqual([]);
+    });
+
+    it("refuses a reported finding whose claim lapsed and was swept while the request was in flight", async () => {
+      const ctx = chainSetup();
+      const contract = await ctx.seedContract();
+      await ctx.claim(contract.id, AUDITOR_A);
+
+      ctx.advance(CLAIM_WINDOW_SECONDS - 1);
+      sweepDuringNextStakeRead(ctx);
+      const response = await reportFinding(ctx, contract.id, AUDITOR_A);
+
+      expect(ctx.unlock).toHaveBeenCalledTimes(1);
+      expect(response.statusCode).toBe(403);
+      expect(response.json()).toEqual(NO_CLAIM);
+      expect(ctx.store.findings.size).toBe(0);
+      expect(ctx.store.pocs.size).toBe(0);
+    });
+
+    it("refuses new submissions after a lost dispute whose unlock failed and is retried by the keeper", async () => {
+      const ctx = chainSetup();
+      const contract = await ctx.seedContract();
+      const lost = seedFlagged(ctx, contract.id);
+      const other = seedFlagged(ctx, contract.id);
+      await ctx.claim(contract.id, AUDITOR_A);
+      expect((await submitPoc(ctx, lost.id, AUDITOR_A)).statusCode).toBe(201);
+      // Verified, disputed, and the dispute goes against the auditor, all
+      // inside the claim window (as the indexer writes them).
+      for (const status of ["Verified", "Disputed", "Rejected"] as const) {
+        await ctx.actionStore.setFindingStatus(lost.id, status, ctx.now().toISOString());
+      }
+      // The lost dispute releases the lock, but the unlock send fails: the
+      // claim is left 'unlocking' for the keeper, and stays active because
+      // a claim is only ended once its lock is free (rejectedClaimEnder).
+      ctx.unlock.mockRejectedValueOnce(new Error("rpc down"));
+      await expect(ctx.chainActions.applyDisputeResolved(lost.id)).rejects.toThrow("rpc down");
+      await ctx.repository.releaseClaimIfUnlocked(contract.id, AUDITOR_A);
+      expect((await ctx.repository.findActiveClaim(contract.id, ctx.now()))?.auditorId).toBe(AUDITOR_A);
+      expect(ctx.store.contracts.get(contract.id)?.claimLock).toBe("unlocking");
+
+      // With the unlock pending, the auditor must not get another finding in.
+      const beforeRetry = await submitPoc(ctx, other.id, AUDITOR_A);
+      expect(beforeRetry.statusCode).toBe(403);
+      expect(beforeRetry.json()).toEqual(NO_CLAIM);
+      expect((await reportFinding(ctx, contract.id, AUDITOR_A)).statusCode).toBe(403);
+
+      // The keeper retries the unlock. No finding may be left needing the
+      // stake it frees.
+      expect(await ctx.chainActions.finishPendingUnlocks()).toBe(1);
+      expect(ctx.unlock).toHaveBeenCalledTimes(2);
+      expect(ctx.store.contracts.get(contract.id)?.claimLock).toBe("released");
+      expect(pendingFindings(ctx, contract.id)).toEqual([]);
+
+      // Nor afterwards, while the claim window is still running.
+      expect((await submitPoc(ctx, other.id, AUDITOR_A)).statusCode).toBe(403);
+      expect((await reportFinding(ctx, contract.id, AUDITOR_A)).statusCode).toBe(403);
+      expect(ctx.store.findings.get(other.id)?.status).toBe("Flagged");
+      expect(pendingFindings(ctx, contract.id)).toEqual([]);
+    });
   });
 });
 

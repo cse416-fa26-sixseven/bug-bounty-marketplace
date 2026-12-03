@@ -186,19 +186,36 @@ export class PgChainActionStore implements ChainActionStore {
     contractId: string,
     options: { auditorId?: string; expiredBy?: Date; settling?: string },
   ): Promise<string | null> {
-    // One UPDATE decides the race: of two concurrent takes, only the one
-    // that still sees 'locked' on the row gets a row back.
-    const result = await this.pool.query<{ claimed_by_auditor_id: string }>(
-      `UPDATE contracts SET claim_lock_status = 'unlocking'
-        WHERE id = $1
-          AND claim_lock_status = 'locked'
-          AND ($2::text IS NULL OR claimed_by_auditor_id = $2)
-          AND ($3::timestamptz IS NULL OR claim_expires_at <= $3)
-          AND (($3::timestamptz IS NULL AND $4::text IS NULL) OR NOT ${holdsPendingFinding("$4::text")})
-        RETURNING claimed_by_auditor_id`,
-      [contractId, options.auditorId ?? null, options.expiredBy ?? null, options.settling ?? null],
-    );
-    return result.rows[0]?.claimed_by_auditor_id ?? null;
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // The row lock is taken in a statement of its own. A PoC or finding
+      // submission share-locks the contract row until it commits
+      // (PgPipelineRepository), so this waits for one in flight, and the
+      // UPDATE below, a new statement with a new snapshot, then sees its
+      // Submitted finding. As one statement, the pending-finding check would
+      // have read the findings as they were before the wait.
+      await client.query("SELECT 1 FROM contracts WHERE id = $1 FOR UPDATE", [contractId]);
+      // The UPDATE decides the race: of two concurrent takes, only the one
+      // that still sees 'locked' on the row gets a row back.
+      const result = await client.query<{ claimed_by_auditor_id: string }>(
+        `UPDATE contracts SET claim_lock_status = 'unlocking'
+          WHERE id = $1
+            AND claim_lock_status = 'locked'
+            AND ($2::text IS NULL OR claimed_by_auditor_id = $2)
+            AND ($3::timestamptz IS NULL OR claim_expires_at <= $3)
+            AND (($3::timestamptz IS NULL AND $4::text IS NULL) OR NOT ${holdsPendingFinding("$4::text")})
+          RETURNING claimed_by_auditor_id`,
+        [contractId, options.auditorId ?? null, options.expiredBy ?? null, options.settling ?? null],
+      );
+      await client.query("COMMIT");
+      return result.rows[0]?.claimed_by_auditor_id ?? null;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   async findUnlockingClaims(contractId?: string): Promise<{ contractId: string; auditorId: string }[]> {

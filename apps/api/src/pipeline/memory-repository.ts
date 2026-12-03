@@ -62,6 +62,15 @@ export class MemoryStore {
     return { auditorId: stored.claimedByAuditorId, expiresAt: new Date(stored.claimExpiresAt) };
   }
 
+  /** The contract's claim at `now` if it can take a submission: not expired,
+   * and its stake lock is held or was never taken (no chain, or claim locks
+   * off). Same rule as the Postgres claimLockInPlace. */
+  submittableClaim(contractId: string, now: Date): ActiveClaim | null {
+    const lock = this.contracts.get(contractId)?.claimLock ?? null;
+    if (lock !== null && lock !== "locked") return null;
+    return this.activeClaim(contractId, now);
+  }
+
   /** The contract as callers see it at `now`: an expired claim reads as Open. */
   view(stored: StoredContract, now: Date): Contract {
     const expired =
@@ -122,7 +131,7 @@ export class MemoryPipelineRepository implements PipelineRepository {
   }: NewPocRecord): Promise<"ok" | "not_flagged" | "no_claim"> {
     const record = this.store.findings.get(findingId);
     if (!record || record.status !== "Flagged") return "not_flagged";
-    const claim = this.store.activeClaim(record.contractId, new Date(now));
+    const claim = this.store.submittableClaim(record.contractId, new Date(now));
     if (claim?.auditorId !== poc.auditorId) return "no_claim";
     record.status = "Submitted";
     record.statusHistory = [...record.statusHistory, { status: "Submitted", changedAt: now }];
@@ -143,7 +152,7 @@ export class MemoryPipelineRepository implements PipelineRepository {
     job,
     now,
   }: NewAuditorFindingRecord): Promise<"ok" | "no_claim"> {
-    const claim = this.store.activeClaim(finding.contractId, new Date(now));
+    const claim = this.store.submittableClaim(finding.contractId, new Date(now));
     if (claim?.auditorId !== poc.auditorId) return "no_claim";
     this.store.findings.set(finding.id, structuredClone(finding));
     this.store.pocs.set(poc.id, { ...poc });
