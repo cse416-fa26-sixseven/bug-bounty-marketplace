@@ -95,7 +95,7 @@ analysis:
     - name: LLM_ENDPOINT
       value: https://hi-6654-resource.services.ai.azure.com/openai/v1/responses
     - name: LLM_MODEL
-      value: gpt-6.2-sol
+      value: gpt-6.2-sol-1
 sandbox:
   # PoC Jobs on the Kata sandbox pool (terraform sandbox_pool_enabled), in
   # namespace bbm-sandbox (<release namespace>-sandbox).
