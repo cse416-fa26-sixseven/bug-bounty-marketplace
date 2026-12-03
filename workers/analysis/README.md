@@ -26,7 +26,7 @@ image pre-installs them. A pragma no version satisfies fails with
 | `DATABASE_URL` | unset | With a source store: run the job poller (same Postgres as the API). |
 | `SOURCE_STORAGE_DIR` | unset | The directory the API's local-disk storage writes to (dev, compose). |
 | `SOURCE_STORAGE_BLOB_CONTAINER_URL` | unset | The Blob container the API writes to on AKS (`https://<account>.blob.core.windows.net/sources`), read with the ambient Azure identity (workload identity; `azure-identity` `DefaultAzureCredential`). Wins over `SOURCE_STORAGE_DIR`. |
-| `LLM_ENDPOINT`, `LLM_MODEL`, `LLM_API_KEY` | unset | OpenAI-compatible chat endpoint (e.g. Azure AI Foundry `https://<resource>.services.ai.azure.com/openai/v1`). Any unset: Slither text only. |
+| `LLM_ENDPOINT`, `LLM_MODEL`, `LLM_API_KEY` | unset | OpenAI-compatible endpoint (e.g. Azure AI Foundry `https://<resource>.services.ai.azure.com/openai/v1`). An endpoint ending in `/responses` uses the Responses API, as the deployed environments do with `gpt-6.2-sol`; any other uses chat completions. Any unset: Slither text only. |
 | `LLM_TIMEOUT_SECONDS` | `90` | Per-attempt LLM timeout (one retry). Reasoning models take ~20-30 s per contract. |
 | `POLL_INTERVAL_SECONDS` | `1` | Wait between polls when the queue is empty. |
 | `JOB_LEASE_SECONDS` / `JOB_MAX_ATTEMPTS` | `600` / `3` | Lease before a crashed job is retried; attempts before it fails. |

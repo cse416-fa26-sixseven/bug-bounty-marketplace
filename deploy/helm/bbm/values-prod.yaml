@@ -93,9 +93,9 @@ analysis:
   # Vault (llm-api-key); without it the worker falls back to Slither's text.
   extraEnv:
     - name: LLM_ENDPOINT
-      value: https://hi-6654-resource.services.ai.azure.com/openai/v1
+      value: https://hi-6654-resource.services.ai.azure.com/openai/v1/responses
     - name: LLM_MODEL
-      value: grok-4.6
+      value: gpt-6.2-sol
 sandbox:
   # PoC Jobs on the Kata sandbox pool (terraform sandbox_pool_enabled), in
   # namespace bbm-sandbox (<release namespace>-sandbox).
