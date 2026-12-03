@@ -11,14 +11,31 @@ import { useEffect, useState, type ReactNode } from "react";
  * (which only resolves under a "browser" module condition) never ends up in
  * the server/SSR compilation graph.
  */
+let workerStart: Promise<unknown> | undefined;
+
+/**
+ * Starts the worker once per page. React runs the mount effect twice in
+ * development (reactStrictMode), and MSW rejects a second `start()` on a
+ * worker that is already running, so every mount shares the first call.
+ * A failed start is not cached, so "Reload demo" (or a remount) can retry.
+ */
+function startWorker(): Promise<unknown> {
+  workerStart ??= import("./browser")
+    .then(({ worker }) => worker.start({ onUnhandledRequest: "bypass" }))
+    .catch((err: unknown) => {
+      workerStart = undefined;
+      throw err;
+    });
+  return workerStart;
+}
+
 export function MswProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    import("./browser")
-      .then(({ worker }) => worker.start({ onUnhandledRequest: "bypass" }))
+    startWorker()
       .then(() => {
         if (!cancelled) setReady(true);
       })
