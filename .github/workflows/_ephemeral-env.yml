@@ -205,17 +205,6 @@ jobs:
           fi
           echo "go=true" >>"$GITHUB_OUTPUT"
 
-      # The in-cluster Postgres pulls <acr>/mirror/postgres:16-alpine (no
-      # Docker Hub at runtime); this identity cannot `az acr import`.
-      - name: Check Postgres mirror in ACR
-        if: inputs.action == 'deploy'
-        run: |
-          set -euo pipefail
-          if ! az acr repository show --name "$ACR_NAME" --image mirror/postgres:16-alpine --only-show-errors >/dev/null; then
-            echo "::error::$ACR_NAME.azurecr.io/mirror/postgres:16-alpine is missing. Seed it once with the 'az acr import' step in docs/devops/azure-bootstrap.md."
-            exit 1
-          fi
-
       - name: Setup Terraform
         if: inputs.action == 'deploy'
         uses: hashicorp/setup-terraform@v4
@@ -265,6 +254,26 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # The in-cluster Postgres pulls <acr>/mirror/postgres:16-alpine (no
+      # Docker Hub at runtime); this identity cannot `az acr import`.
+      # Runs after the re-login: az needs a new token for the registry, and
+      # the first login's assertion has expired if the resume above was slow.
+      - name: Check Postgres mirror in ACR
+        if: inputs.action == 'deploy'
+        run: |
+          set -euo pipefail
+          image=mirror/postgres:16-alpine
+          if err=$(az acr repository show --name "$ACR_NAME" --image "$image" --only-show-errors 2>&1 >/dev/null); then
+            exit 0
+          fi
+          printf '%s\n' "$err"
+          if grep -qiE 'not found|MANIFEST_UNKNOWN|NAME_UNKNOWN' <<<"$err"; then
+            echo "::error::$ACR_NAME.azurecr.io/$image is missing. Seed it once with the 'az acr import' step in docs/devops/azure-bootstrap.md."
+          else
+            echo "::error::Could not check $ACR_NAME.azurecr.io/$image: az failed (see its error above), which does not mean the image is missing. If it is, seed it with the 'az acr import' step in docs/devops/azure-bootstrap.md."
+          fi
+          exit 1
 
       - name: Cluster credentials
         if: steps.power.outputs.go == 'true'
