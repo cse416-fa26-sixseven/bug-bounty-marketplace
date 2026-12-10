@@ -268,7 +268,7 @@ jobs:
             exit 0
           fi
           printf '%s\n' "$err"
-          if grep -qiE 'not found|MANIFEST_UNKNOWN|NAME_UNKNOWN' <<<"$err"; then
+          if grep -qiE 'not found|does not exist|MANIFEST_UNKNOWN|NAME_UNKNOWN' <<<"$err"; then
             echo "::error::$ACR_NAME.azurecr.io/$image is missing. Seed it once with the 'az acr import' step in docs/devops/azure-bootstrap.md."
           else
             echo "::error::Could not check $ACR_NAME.azurecr.io/$image: az failed (see its error above), which does not mean the image is missing. If it is, seed it with the 'az acr import' step in docs/devops/azure-bootstrap.md."
