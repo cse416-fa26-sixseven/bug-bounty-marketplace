@@ -188,3 +188,109 @@ def test_llm_timeout_defaults_to_90s_for_reasoning_models():
     assert Settings.from_env({"LLM_TIMEOUT_SECONDS": "45"}).llm_timeout_s == 45
     explainer = OpenAICompatibleExplainer(SETTINGS)
     assert explainer._client.timeout == 90
+
+
+# --- Responses API (LLM_ENDPOINT ending in /responses) ---
+
+RESPONSES_SETTINGS = Settings.from_env(
+    {
+        "LLM_ENDPOINT": "https://example.test/openai/v1/responses",
+        "LLM_API_KEY": "k",
+        "LLM_MODEL": "gpt-6.2-sol",
+    }
+)
+
+
+def _response(content: str) -> dict:
+    return {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 0,
+        "status": "completed",
+        "model": "gpt-6.2-sol",
+        "output": [
+            {
+                "type": "message",
+                "id": "msg_1",
+                "status": "completed",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": content, "annotations": []}],
+            }
+        ],
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+    }
+
+
+def _responses_explainer(handler) -> tuple[OpenAICompatibleExplainer, list[httpx.Request]]:
+    requests: list[httpx.Request] = []
+
+    def record(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return handler(request)
+
+    client = httpx.Client(transport=httpx.MockTransport(record))
+    return OpenAICompatibleExplainer(RESPONSES_SETTINGS, http_client=client), requests
+
+
+def test_responses_endpoint_uses_the_responses_api():
+    payload = json.dumps({"explanations": [{"index": 0, "explanation": "Funds can be drained."}]})
+    explainer, requests = _responses_explainer(
+        lambda request: httpx.Response(200, json=_response(payload))
+    )
+    assert explainer.explain(SOURCE, [_detector(0)]) == {0: "Funds can be drained."}
+    assert len(requests) == 1
+    # The configured URL is the request URL: no doubled /responses, no chat path.
+    assert str(requests[0].url) == "https://example.test/openai/v1/responses"
+    body = json.loads(requests[0].content)
+    assert body["model"] == "gpt-6.2-sol"
+    assert body["text"] == {"format": {"type": "json_object"}}
+    assert "messages" not in body
+    assert body["instructions"]
+    assert SOURCE in body["input"]
+    assert "reentrancy-eth" in body["input"]
+
+
+def test_responses_retries_without_json_format_on_bad_request():
+    payload = json.dumps({"explanations": [{"index": 0, "explanation": "Drainable."}]})
+    calls: list[dict] = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        if "text" in body:
+            return httpx.Response(400, json={"error": {"message": "text.format unsupported"}})
+        return httpx.Response(200, json=_response(payload))
+
+    explainer, _ = _responses_explainer(handler)
+    assert explainer.explain(SOURCE, [_detector(0)]) == {0: "Drainable."}
+    assert ["text" in call for call in calls] == [True, False]
+
+
+def test_responses_server_error_returns_empty():
+    explainer, _ = _responses_explainer(
+        lambda request: httpx.Response(500, json={"error": {"message": "x"}})
+    )
+    assert explainer.explain(SOURCE, [_detector(0)]) == {}
+
+
+def test_trailing_slash_on_responses_endpoint_is_accepted():
+    settings = Settings.from_env(
+        {
+            "LLM_ENDPOINT": "https://example.test/openai/v1/responses/",
+            "LLM_API_KEY": "k",
+            "LLM_MODEL": "gpt-6.2-sol",
+        }
+    )
+    payload = json.dumps({"explanations": [{"index": 0, "explanation": "Drainable."}]})
+    seen: list[str] = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, json=_response(payload))
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    explainer = OpenAICompatibleExplainer(settings, http_client=client)
+    assert explainer.explain(SOURCE, [_detector(0)]) == {0: "Drainable."}
+    assert seen == ["https://example.test/openai/v1/responses"]

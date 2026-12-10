@@ -86,14 +86,22 @@ def _parse(content: str | None, valid: set[int]) -> dict[int, str]:
     return result
 
 
+RESPONSES_SUFFIX = "/responses"
+
+
 class OpenAICompatibleExplainer:
-    """One chat-completions call per contract against an OpenAI-compatible
-    endpoint (e.g. Azure AI Foundry's /openai/v1). Never raises."""
+    """One LLM call per contract against an OpenAI-compatible endpoint (e.g.
+    Azure AI Foundry's /openai/v1). An endpoint ending in /responses uses the
+    Responses API; any other endpoint uses chat completions. Never raises."""
 
     def __init__(self, settings: Settings, http_client: httpx2.Client | None = None) -> None:
         self._model = settings.llm_model
+        endpoint = (settings.llm_endpoint or "").rstrip("/")
+        self._use_responses = endpoint.endswith(RESPONSES_SUFFIX)
+        if self._use_responses:
+            endpoint = endpoint[: -len(RESPONSES_SUFFIX)]
         self._client = openai.OpenAI(
-            base_url=settings.llm_endpoint,
+            base_url=endpoint,
             api_key=settings.llm_api_key,
             http_client=http_client,
             timeout=settings.llm_timeout_s,
@@ -123,6 +131,17 @@ class OpenAICompatibleExplainer:
         return _parse(content, {d.index for d in batch})
 
     def _complete(self, messages: list[dict[str, str]], json_mode: bool) -> str | None:
+        if self._use_responses:
+            text: dict[str, Any] = (
+                {"text": {"format": {"type": "json_object"}}} if json_mode else {}
+            )
+            result = self._client.responses.create(
+                model=self._model,
+                instructions=messages[0]["content"],
+                input=messages[1]["content"],
+                **text,
+            )
+            return result.output_text or None
         extra: dict[str, Any] = {"response_format": {"type": "json_object"}} if json_mode else {}
         response = self._client.chat.completions.create(
             model=self._model, messages=messages, **extra

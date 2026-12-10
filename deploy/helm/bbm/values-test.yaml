@@ -126,9 +126,9 @@ analysis:
   # --set-string), not Key Vault; without it the worker uses Slither's text.
   extraEnv:
     - name: LLM_ENDPOINT
-      value: https://hi-6654-resource.services.ai.azure.com/openai/v1
+      value: https://hi-6654-resource.services.ai.azure.com/openai/v1/responses
     - name: LLM_MODEL
-      value: grok-4.6
+      value: gpt-6.2-sol-1
 sandbox:
   # Kubernetes Jobs on the Kata sandbox pool, in namespace <namespace>-sandbox.
   enabled: true
