@@ -4,7 +4,7 @@
 env           = "test"
 location      = "eastus2" # this env's region: infra/up.sh --env-location test=<region>
 location_abbr = "eus2"
-suffix        = "t9vd" # bootstrap output: suffix (same as envs/global/global.tfvars)
+suffix        = "0000" # bootstrap output: suffix (same as envs/global/global.tfvars)
 
 vnet_cidr = "10.10.0.0/16"
 subnet_cidrs = {
@@ -22,4 +22,4 @@ ingress_pip_zones  = ["1", "2", "3"] # set by infra/up.sh from the env region's 
 # gh-bbm-test already has Secrets Officer on the data RG via bootstrap.
 secret_officer_sp_object_ids = [] # extra service principals (CI can apply)
 # principal_type User: apply changes to this list locally as a subscription Owner.
-secret_officer_user_object_ids = ["3f8bfd5e-e047-4cf0-9783-19f68e694eba"]
+secret_officer_user_object_ids = []
