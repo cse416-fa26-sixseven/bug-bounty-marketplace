@@ -15,6 +15,8 @@ one-command bring-up), which supersedes parts of 0001.
   deploy), teardown with `infra/down.sh`, and the manual path.
 - [Switching accounts or domains](switching-accounts.md): `down.sh --all` on the old subscription,
   `up.sh` on the new one, re-pointing the NS records.
+- [Full teardown and bringing it back](teardown-and-restore.md): the 2026-12-14 teardown, what was
+  saved (database dumps, uploaded sources), which secrets to re-issue, and how to restore the data.
 - [Environment lifecycle](env-lifecycle.md): the power state machine for test, staging and prod
   (`pause`, `resume`, `down`, `up`), the test cluster's CI and preview namespaces, the janitor,
   approvals, schedules and a demo-day checklist.

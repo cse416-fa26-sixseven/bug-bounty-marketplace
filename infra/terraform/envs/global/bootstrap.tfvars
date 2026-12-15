@@ -22,7 +22,7 @@ github_repo = "cse416-fa26-sixseven/bug-bounty-marketplace" # infra/up.sh syncs 
 github_oidc_subject_prefix = "repo:cse416-fa26-sixseven@343170626/bug-bounty-marketplace@1398822185"
 
 # Object ID of the bbm-admins Entra group (az ad group show -g bbm-admins --query id -o tsv).
-admin_object_ids          = ["3f8bfd5e-e047-4cf0-9783-19f68e694eba"]
+admin_object_ids          = []
 power_operator_object_ids = []
 
 alert_emails               = ["alerts@bug-bounty.cse416-group.pranavjothivel.com"]
@@ -35,7 +35,7 @@ github_reviewer_ids = [321178584]
 # Namespaces already registered on the subscription (az provider list
 # --query "[?registrationState=='Registered'].namespace" -o tsv); they are
 # imported instead of re-registered.
-preregistered_resource_providers = ["Microsoft.AlertsManagement", "Microsoft.Compute", "Microsoft.Consumption", "Microsoft.ContainerRegistry", "Microsoft.ContainerService", "Microsoft.CostManagement", "Microsoft.DBforPostgreSQL", "Microsoft.KeyVault", "Microsoft.ManagedIdentity", "Microsoft.Network", "Microsoft.OperationalInsights", "Microsoft.OperationsManagement", "Microsoft.Storage"]
+preregistered_resource_providers = []
 
 # Parent DNS zone for every env host (ADR 0002), e.g. "bug-bounty.example.com".
 # Required: infra/up.sh --zone <zone> (or its prompt) writes it here.

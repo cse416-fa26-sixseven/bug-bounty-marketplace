@@ -2,10 +2,10 @@
 # infra/up.sh with `./scripts/tf.sh bootstrap global output -raw global_tfvars_hint`
 # (or paste that output there by hand). Keep the marker lines.
 # >>> bootstrap hint (written by infra/up.sh)
-suffix                       = "t9vd"
-ephemeral_ci_principal_id    = "ad249478-f491-4046-bb65-5ddf9a3b1c37"
-preview_ci_principal_id      = "b240e98b-c064-4c8d-811c-c511b1a44f21"
-secret_officer_sp_object_ids = ["025ed226-eac7-4c74-ad13-4a01cf3bc356"]
+suffix                       = "0000"
+ephemeral_ci_principal_id    = null
+preview_ci_principal_id      = null
+secret_officer_sp_object_ids = []
 dns_zone_name                = "bug-bounty.cse416-group.pranavjothivel.com"
 # <<< bootstrap hint
 
@@ -27,5 +27,5 @@ law_daily_quota_gb = 0.25
 
 # Admin users who run `az keyvault secret set`. principal_type User: CI cannot
 # grant these, so apply changes to this list locally as a subscription Owner.
-secret_officer_user_object_ids = ["3f8bfd5e-e047-4cf0-9783-19f68e694eba"]
+secret_officer_user_object_ids = []
 acr_push_principal_ids         = [] # build identities (service principals) only
