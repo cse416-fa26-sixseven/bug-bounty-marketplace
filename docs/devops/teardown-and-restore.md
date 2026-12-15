@@ -1,6 +1,6 @@
 # Full teardown and bringing it back
 
-The Azure footprint was taken down completely on 2026-12-14 (`infra/down.sh --all`): all three
+The Azure footprint was taken down completely on 2026-12-14 (finished 00:33 UTC on the 15th; `infra/down.sh --all`): all three
 environments, the shared layer, bootstrap, the GitHub variables and Environments. This page records
 what existed, what was saved, and how to bring everything back. The general runbooks it leans on
 are [azure-bootstrap.md](azure-bootstrap.md) and [switching-accounts.md](switching-accounts.md).
@@ -110,44 +110,54 @@ ones on bring-up (see below).
    the dumped rows and indexer checkpoint refer to the old contracts.
 
 4. **Re-enable the scheduled workflows**, after `up.sh` has recreated the repo variables and
-   Environments:
+   Environments, and before merging the PR from step 2:
 
    ```sh
    for w in env-power.yml infra-janitor.yml integration-azure.yml; do gh workflow enable "$w"; done
    ```
 
+   CD only follows a push-triggered `integration-azure.yml` run. If the PR was merged while the
+   workflow was still disabled, dispatch `integration-azure.yml` on `main` by hand and then run
+   `deploy.yml` with its `sha-<7>` tag for staging and prod.
+
 5. **Deploy:** wait for a green `integration-azure.yml` run on `main`, then let CD (or
-   `deploy.yml` with its `sha-<7>` tag) deploy staging and prod (bootstrap section 13). The api
-   migrates an empty database on boot.
+   `deploy.yml` with its `sha-<7>` tag) deploy staging and prod (bootstrap section 13). The
+   chart's migration Job creates the schema in the empty database on install.
 
 6. **Restore the data** (optional). PostgreSQL has no public access, so restore through a pod in
-   the cluster. With the api scaled down so nothing writes meanwhile:
+   the cluster. Start the pod while the api is still running: on staging and prod the
+   `bbm-secrets` Secret is synced from Key Vault only while a pod (the api) mounts it, and the
+   restore pod reads `DATABASE_URL` from it when it starts. Then scale the writers down:
 
    ```sh
+   eval "$(infra/terraform/scripts/env-region.sh prod)"     # sets COMPUTE_RG, CLUSTER, DATA_RG
+   az aks get-credentials -g "$COMPUTE_RG" -n "$CLUSTER" && kubelogin convert-kubeconfig -l azurecli
    NS=bbm ACR=$(infra/terraform/scripts/tf.sh global global output -raw acr_login_server)
-   kubectl -n $NS scale deploy bbm-api bbm-analysis --replicas=0
    kubectl -n $NS run bbm-restore --restart=Never \
      --image "$ACR/mirror/postgres:16-alpine" \
      --labels app.kubernetes.io/name=bbm,app.kubernetes.io/instance=bbm,app.kubernetes.io/component=migrations \
      --overrides '{"spec":{"containers":[{"name":"bbm-restore","image":"'"$ACR"'/mirror/postgres:16-alpine","command":["sleep","3600"],"env":[{"name":"DATABASE_URL","valueFrom":{"secretKeyRef":{"name":"bbm-secrets","key":"database-url"}}}]}]}}'
-   kubectl -n $NS wait --for=condition=Ready pod/bbm-restore
+   kubectl -n $NS wait --for=condition=Ready --timeout=180s pod/bbm-restore
+   kubectl -n $NS scale deploy bbm-api bbm-analysis --replicas=0
    kubectl -n $NS exec -i bbm-restore -- sh -c \
      'pg_restore -d "$DATABASE_URL" --clean --if-exists --no-owner --no-acl --single-transaction' \
      < bbm-prod.dump
    kubectl -n $NS delete pod bbm-restore
-   kubectl -n $NS scale deploy bbm-api bbm-analysis --replicas=1
    ```
+
+   Then redeploy the env (`deploy.yml` with the current `sha-<7>` tag). That brings the api and
+   the worker back and runs the migration Job, which applies whatever `main` has gained since
+   the dump; on staging and prod the api does not migrate on boot, so scaling it back up by hand
+   is not enough.
 
    The `migrations` component label is what lets the pod through the namespace's default-deny
    egress policy to PostgreSQL. `mirror/postgres:16-alpine` must have been imported into the new
-   ACR (`deploy/helm/README.md`). Compare the result with `bbm-<env>.rowcounts.txt`. If `main` has
-   gained migrations since the dump, the api applies them on its next start.
+   ACR (`deploy/helm/README.md`). Compare the result with `bbm-<env>.rowcounts.txt`.
 
    Then upload the sources the rows refer to (`contracts.source_reference` is the blob path). You
    need Storage Blob Data Contributor on the env's storage account:
 
    ```sh
-   eval "$(infra/terraform/scripts/env-region.sh prod)"     # sets DATA_RG
    SA=$(az storage account list -g "$DATA_RG" --query '[0].name' -o tsv)
    az storage blob upload-batch --account-name "$SA" -d sources -s sources-prod --auth-mode login
    ```
